@@ -235,6 +235,37 @@ class TxCacheRecord(id: EntityID<Int>) : IntEntity(id) {
             }
         }
 
+        // Client sort keys (lowercased) -> fixed SQL expressions from the pulseTransactionsWithValue SELECT.
+        // Identifiers cannot be bound parameters, so only these server-owned expressions may reach ORDER BY.
+        private val pulseTransactionSortColumns = mapOf(
+            "tx_id" to "tx_id",
+            "hash" to "hash",
+            "height" to "height",
+            "tx_timestamp" to "tx_timestamp",
+            "type" to "type",
+            "denom" to "denom",
+            "denom_total" to "denom_total",
+            "price_amount" to "price_amount",
+            // TransactionSummary field names, for clients that sort by DTO fields instead of SQL aliases.
+            "txhash" to "hash",
+            "tx_hash" to "hash",
+            "block" to "height",
+            "time" to "tx_timestamp",
+            "timestamp" to "tx_timestamp",
+            "value" to "denom_total",
+            "quotevalue" to "price_amount",
+            "quote_value" to "price_amount"
+        )
+
+        private const val PULSE_TRANSACTION_DEFAULT_SORT = "order by height desc, tx_id "
+
+        internal fun pulseTransactionSortExpr(sort: List<SortOrder>, sortColumn: List<String>): String {
+            if (sort.isEmpty() || sort.size != sortColumn.size) return PULSE_TRANSACTION_DEFAULT_SORT
+            val columns = sortColumn.map { pulseTransactionSortColumns[it.trim().lowercase()] }
+            if (columns.any { it == null }) return PULSE_TRANSACTION_DEFAULT_SORT
+            return "order by " + sort.indices.joinToString(",") { i -> "${columns[i]} ${sort[i]} " }
+        }
+
         fun pulseTransactionsWithValue(
             denom: String, afterDateTime: LocalDateTime,
                                        page: Int, count: Int,
@@ -281,9 +312,7 @@ class TxCacheRecord(id: EntityID<Int>) : IntEntity(id) {
             arguments.add(Pair(IntegerColumnType(), count))
             arguments.add(Pair(IntegerColumnType(), page * count))
 
-            val sortExpr = "order by " + if (sort.isNotEmpty() && sort.size == sortColumn.size)
-                List(sort.size) { i -> "${sortColumn[i]} ${sort[i]} " }.joinToString(",")
-            else "height desc, tx_id "
+            val sortExpr = pulseTransactionSortExpr(sort, sortColumn)
 
             "$query $sortExpr limit ? offset ?".execAndMap(arguments) {
                     val map = mutableMapOf<String, kotlin.Any?>()

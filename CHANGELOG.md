@@ -30,6 +30,15 @@ Types of changes (Stanzas):
 "Data" for any data changes.
 Ref: https://keepachangelog.com/en/1.0.0/
 -->
+
+## Unreleased
+
+### Bug Fixes
+
+* (security) TR-166: bind NFT owner lookups as parameters and allowlist pulse transaction sort
+  columns, closing SQL injection on `/api/pulse/asset/transaction/summary` and the
+  `/api/v2/nft/scope/owner/{address}` routes.
+
 ## [v7.0.5](https://github.com/provenance-io/explorer-service/releases/tag/v7.0.5) - 2025-03-20
 
 ### Bug Fixes
