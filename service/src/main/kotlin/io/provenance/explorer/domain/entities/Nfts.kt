@@ -2,7 +2,6 @@ package io.provenance.explorer.domain.entities
 
 import io.provenance.explorer.OBJECT_MAPPER
 import io.provenance.explorer.domain.core.sql.jsonb
-import io.provenance.explorer.domain.core.sql.toDbQueryList
 import io.provenance.explorer.domain.extensions.execAndMap
 import io.provenance.explorer.domain.models.explorer.NftVOTransferObj
 import io.provenance.explorer.domain.models.explorer.toNftData
@@ -11,8 +10,10 @@ import org.jetbrains.exposed.dao.IntEntity
 import org.jetbrains.exposed.dao.IntEntityClass
 import org.jetbrains.exposed.dao.id.EntityID
 import org.jetbrains.exposed.dao.id.IntIdTable
+import org.jetbrains.exposed.sql.ColumnType
 import org.jetbrains.exposed.sql.IntegerColumnType
 import org.jetbrains.exposed.sql.SortOrder
+import org.jetbrains.exposed.sql.TextColumnType
 import org.jetbrains.exposed.sql.VarCharColumnType
 import org.jetbrains.exposed.sql.and
 import org.jetbrains.exposed.sql.insertAndGetId
@@ -51,42 +52,83 @@ class NftScopeRecord(id: EntityID<Int>) : IntEntity(id) {
         ) = transaction {
             var query = """
                 SELECT * FROM nft_scope
-                WHERE scope ->> 'value_owner_address' = '$address'
-                OR scope->'owners' @> '[{"address": "$address"}]'
+                WHERE scope ->> 'value_owner_address' = ?
+                OR scope->'owners' @> ?::jsonb
                 ORDER BY id DESC
             """.trimIndent()
+            val arguments = mutableListOf<Pair<ColumnType, *>>(
+                Pair(TextColumnType(), address),
+                Pair(TextColumnType(), nftOwnersJson(address))
+            )
 
-            limit?.let { query += " LIMIT $it" }
-            offset?.let { query += " OFFSET $it" }
+            limit?.let {
+                query += " LIMIT ?"
+                arguments.add(Pair(IntegerColumnType(), it))
+            }
+            offset?.let {
+                query += " OFFSET ?"
+                arguments.add(Pair(IntegerColumnType(), it))
+            }
 
-            query.execAndMap { it.toNftData() }
+            query.execAndMap(arguments) { it.toNftData() }
         }
 
         fun findByValueOwner(address: String, limit: Int? = null, offset: Int? = null) = transaction {
             var query = """
                 SELECT * FROM nft_scope
-                WHERE scope ->> 'value_owner_address' = '$address'
+                WHERE scope ->> 'value_owner_address' = ?
                 ORDER BY id DESC
             """.trimIndent()
+            val arguments = mutableListOf<Pair<ColumnType, *>>(
+                Pair(TextColumnType(), address)
+            )
 
-            limit?.let { query += " LIMIT $it" }
-            offset?.let { query += " OFFSET $it" }
+            limit?.let {
+                query += " LIMIT ?"
+                arguments.add(Pair(IntegerColumnType(), it))
+            }
+            offset?.let {
+                query += " OFFSET ?"
+                arguments.add(Pair(IntegerColumnType(), it))
+            }
 
-            query.execAndMap { it.toNftData() }
+            query.execAndMap(arguments) { it.toNftData() }
         }
 
         fun findByOwnerAndType(address: String, partyType: String, limit: Int? = null, offset: Int? = null) = transaction {
             var query = """
                 SELECT * FROM nft_scope
-                WHERE scope->'owners' @> '[{"role": "$partyType", "address": "$address"}]'
+                WHERE scope->'owners' @> ?::jsonb
                 ORDER BY id DESC
             """.trimIndent()
+            val arguments = mutableListOf<Pair<ColumnType, *>>(
+                Pair(TextColumnType(), nftOwnersJson(address, partyType))
+            )
 
-            limit?.let { query += " LIMIT $it" }
-            offset?.let { query += " OFFSET $it" }
+            limit?.let {
+                query += " LIMIT ?"
+                arguments.add(Pair(IntegerColumnType(), it))
+            }
+            offset?.let {
+                query += " OFFSET ?"
+                arguments.add(Pair(IntegerColumnType(), it))
+            }
 
-            query.execAndMap { it.toNftData() }
+            query.execAndMap(arguments) { it.toNftData() }
         }
+
+        // Serialized server-side, then bound as ?::jsonb: Jackson escaping keeps quotes/backslashes
+        // in the address from changing the JSON structure, and binding keeps the text out of the SQL.
+        internal fun nftOwnersJson(address: String, partyType: String? = null): String =
+            OBJECT_MAPPER.writeValueAsString(
+                listOf(
+                    if (partyType == null) {
+                        mapOf("address" to address)
+                    } else {
+                        mapOf("role" to partyType, "address" to address)
+                    }
+                )
+            )
 
         /**
          * Rows with no scope blob, or a default/empty protobuf Scope whose
@@ -122,7 +164,7 @@ class NftScopeRecord(id: EntityID<Int>) : IntEntity(id) {
         ): List<ActiveNftScope> = transaction {
             if (specificationIds != null && specificationIds.isEmpty()) return@transaction emptyList()
             val specFilter = specificationIds?.let {
-                "AND scope ->> 'specification_id' IN (${it.toDbQueryList()})"
+                "AND scope ->> 'specification_id' IN (${it.joinToString(", ") { "?" }})"
             } ?: ""
             val query = """
                 SELECT DISTINCT ON (address)
@@ -136,12 +178,13 @@ class NftScopeRecord(id: EntityID<Int>) : IntEntity(id) {
                 LIMIT ?
             """.trimIndent()
 
-            query.execAndMap(
-                listOf(
-                    Pair(VarCharColumnType(128), afterAddress),
-                    Pair(IntegerColumnType(), limit)
-                )
-            ) {
+            val arguments = mutableListOf<Pair<ColumnType, *>>(
+                Pair(VarCharColumnType(128), afterAddress)
+            )
+            specificationIds?.forEach { arguments.add(Pair(TextColumnType(), it)) }
+            arguments.add(Pair(IntegerColumnType(), limit))
+
+            query.execAndMap(arguments) {
                 ActiveNftScope(
                     id = it.getInt("id"),
                     uuid = it.getString("uuid"),
@@ -159,10 +202,12 @@ class NftScopeRecord(id: EntityID<Int>) : IntEntity(id) {
 
             val query = """
                 SELECT address FROM nft_scope
-                WHERE scope ->> 'value_owner_address' IN (${valueOwnerAddresses.toDbQueryList()})
+                WHERE scope ->> 'value_owner_address' IN (${valueOwnerAddresses.joinToString(", ") { "?" }})
             """.trimIndent()
 
-            query.execAndMap { it.getString("address") }.toSet()
+            query.execAndMap(
+                valueOwnerAddresses.map { Pair(TextColumnType(), it) }
+            ) { it.getString("address") }.toSet()
         }
 
         fun insertOrUpdate(uuid: String, address: String, scope: Scope) =

@@ -5,7 +5,6 @@ import io.provenance.explorer.OBJECT_MAPPER
 import io.provenance.explorer.domain.core.sql.batchUpsert
 import io.provenance.explorer.domain.core.sql.jsonb
 import io.provenance.explorer.domain.core.sql.nullsLast
-import io.provenance.explorer.domain.core.sql.toDbQueryList
 import io.provenance.explorer.domain.extensions.execAndMap
 import io.provenance.explorer.domain.models.explorer.TokenDistributionPaginatedResults
 import io.provenance.explorer.domain.models.explorer.toCoinStrWithPrice
@@ -178,24 +177,6 @@ object TokenDistributionPaginatedResultsTable : IntIdTable(name = "token_distrib
 
 class TokenDistributionPaginatedResultsRecord(id: EntityID<Int>) : IntEntity(id) {
     companion object : IntEntityClass<TokenDistributionPaginatedResultsRecord>(TokenDistributionPaginatedResultsTable) {
-
-        fun findByLimitOffset(addresses: Set<String>, limit: Any, offset: Int) = transaction {
-            val query = """
-                SELECT owner_address, data, spendable
-                FROM token_distribution_paginated_results
-                WHERE owner_address IN (${addresses.toDbQueryList()})
-                ORDER BY (data ->> 'count')::double precision DESC
-                LIMIT $limit OFFSET $offset
-            """.trimIndent()
-
-            query.execAndMap {
-                TokenDistributionPaginatedResults(
-                    it.getString("owner_address"),
-                    OBJECT_MAPPER.readValue(it.getString("data"), CountStrTotal::class.java),
-                    OBJECT_MAPPER.readValue(it.getString("spendable"), CoinStr::class.java)
-                )
-            }
-        }
 
         fun findRichAccountsByLimitOffset(
             nhashAddr: String,
